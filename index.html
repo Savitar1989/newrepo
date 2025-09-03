@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Brute Force Útvonaltervező + Navigáció</title>
+<style>
+  :root { --radius: 12px; }
+  html, body { height: 100%; margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; background: #f6f7fb; color: #111; }
+  body { padding: 16px; }
+  .app { max-width: 900px; margin: auto; background: white; padding: 16px; border-radius: var(--radius); box-shadow: 0 12px 40px rgba(0,0,0,.08); }
+  h1 { margin-bottom: 8px; font-size: 1.3rem; }
+  p.hint { margin-top: 0; color: #444; font-size: .95rem; }
+  textarea { width: 100%; min-height: 160px; padding: 12px; border-radius: var(--radius); border: 1px solid #d8dbe4; font-size: 1rem; box-sizing: border-box; resize: vertical; }
+  label { font-weight: 600; display: block; margin-bottom: 4px; }
+  select, button { font-size: 1rem; border-radius: 10px; border: 1px solid #d8dbe4; padding: 10px; box-sizing: border-box; }
+  select { width: 100%; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+  .row > * { flex: 1; }
+  .row .tight { flex: 0 0 auto; }
+  button.btn { cursor: pointer; background: #111; color: white; font-weight: 600; border: none; }
+  button.btn:disabled { background: #ccc; cursor: not-allowed; }
+  .list { margin-top: 16px; }
+  .card { border: 1px solid #e6e8ef; border-radius: 12px; padding: 12px; margin: 8px 0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; }
+  .addr { font-weight: 600; }
+  .right { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .foot { margin-top: 16px; color: #666; font-size: .9rem; }
+  a.nav-btn {
+    background: #1a73e8; color: white; text-decoration: none; padding: 6px 12px; border-radius: 8px;
+    font-size: 0.9rem;
+    user-select: none;
+  }
+  a.nav-btn:hover { background: #135ab9; }
+</style>
+</head>
+<body>
+  <div class="app">
+    <h1>Brute Force Útvonaltervező + Navigáció</h1>
+    <p class="hint">Írj be egy címet soronként. A kiinduló helyzet alapján megkeressük a legrövidebb útvonalat minden cím között. Minden cím mellett külön navigációs gomb, illetve az egész útvonalra egy összesítő navigációs gomb.</p>
+
+    <label for="addresses">Címek (egy sor = egy cím)</label>
+    <textarea id="addresses" placeholder="Pl.&#10;Kossuth Lajos utca 5, Szeged&#10;Dugonics tér 1, Szeged&#10;Rákóczi út 12, Szeged"></textarea>
+
+    <div class="row">
+      <div>
+        <label for="app">Navigációs app</label>
+        <select id="app">
+          <option value="apple">Apple Maps (iOS 16+)</option>
+          <option value="google" selected>Google Maps</option>
+          <option value="waze">Waze</option>
+        </select>
+      </div>
+      <div class="tight">
+        <button id="go" class="btn">Rendezés + Navigáció</button>
+      </div>
+    </div>
+
+    <div id="status" class="foot"></div>
+    <div id="results" class="list"></div>
+  </div>
+
+<script>
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function haversine(a, b) {
+  const R = 6371e3;
+  const toRad = d => d * Math.PI/180;
+  const dPhi = toRad(b.lat - a.lat);
+  const dLambda = toRad(b.lon - a.lon);
+  const phi1 = toRad(a.lat);
+  const phi2 = toRad(b.lat);
+  const s = Math.sin(dPhi/2)**2 + Math.cos(phi1)*Math.cos(phi2)*Math.sin(dLambda/2)**2;
+  return 2*R*Math.asin(Math.sqrt(s));
+}
+
+// Cím egyszerűsített megjelenítése: csak az első sor vessző előtt
+function shortDisplayName(fullName){
+  if(!fullName) return "";
+  return fullName.split(",")[0].trim();
+}
+
+async function geocodeOne(query){
+  const url = new URL("https://nominatim.openstreetmap.org/search");
+  url.searchParams.set("q", query);
+  url.searchParams.set("format", "json");
+  url.searchParams.set("limit", "1");
+  url.searchParams.set("addressdetails", "1");
+
+  const resp = await fetch(url, {
+    headers: { 
+      "Accept": "application/json",
+      "User-Agent": "courier-route-app/1.0 (personal-use)" 
+    }
+  });
+
+  if(!resp.ok) throw new Error("Hálózati hiba a geokódoláskor");
+  const data = await resp.json();
+  if(!data || !data[0]) return null;
+
+  return {
+    display: data[0].display_name,
+    lat: parseFloat(data[0].lat),
+    lon: parseFloat(data[0].lon),
+  };
+}
+
+async function geocode(addresses, statusEl) {
+  const results = [];
+  for(let i=0; i<addresses.length; i++) {
+    statusEl.textContent = `Geokódolás: ${i+1} / ${addresses.length}`;
+    const res = await geocodeOne(addresses[i]);
+    if(!res) {
+      statusEl.textContent = `Hiba: Nem találtam címet: "${addresses[i]}"`;
+      return null;
+    }
+    results.push(res);
+    await sleep(1100); // Nominatim szabályok miatt
+  }
+  statusEl.textContent = "Geokódolás kész";
+  return results;
+}
+
+// Permutáció generálás (brute force)
+function permute(arr) {
+  if (arr.length <= 1) return [arr];
+  const result = [];
+  for (let i=0; i<arr.length; i++) {
+    const rest = [...arr.slice(0,i), ...arr.slice(i+1)];
+    for (const perm of permute(rest)) {
+      result.push([arr[i], ...perm]);
+    }
+  }
+  return result;
+}
+
+// Teljes távolság számítása
+function totalDistance(start, points){
+  let dist = 0;
+  let prev = start;
+  for(const p of points){
+    dist += haversine(prev, p);
+    prev = p;
+  }
+  return dist;
+}
+
+// Egy pont navigációs linkje adott apphoz
+function makeNavUrl(point, app) {
+  const lat = point.lat;
+  const lon = point.lon;
+  if(app === "apple") return `maps://maps.apple.com/?daddr=${lat},${lon}&dirflg=d`;
+  if(app === "google") return `comgooglemaps://?daddr=${lat},${lon}&directionsmode=driving`;
+  if(app === "waze") return `waze://?ll=${lat},${lon}&navigate=yes`;
+  return "#";
+}
+
+// Többpontos navigációs URL készítése Google Maps-hez
+function makeMultiNavUrlGoogle(start, points){
+  if(points.length === 0) return "";
+  const origin = `${start.lat},${start.lon}`;
+  const destination = `${points[points.length-1].lat},${points[points.length-1].lon}`;
+  const waypoints = points.slice(0, points.length - 1)
+    .map(p => `${p.lat},${p.lon}`)
+    .join("|");
+  let url = `comgooglemaps://?saddr=${origin}&daddr=${destination}`;
+  if(waypoints.length > 0) url += `&waypoints=${waypoints}`;
+  url += "&directionsmode=driving";
+  return url;
+}
+
+// Többpontos navigációs URL készítése Apple Maps-hez (iOS 16+)
+// Többszörös daddr paraméter a láncolt címekhez
+function makeMultiNavUrlApple(points){
+  if(points.length === 0) return "";
+  // A Apple Maps-nek nincs origin param, az első daddr az első pont, utána sorban következők
+  // Formátum: maps://maps.apple.com/?dirflg=d&daddr=lat,lon&daddr=lat,lon&daddr=lat,lon
+  const base = "maps://maps.apple.com/?dirflg=d";
+  const daddrs = points.map(p => `daddr=${p.lat},${p.lon}`).join("&");
+  return `${base}&${daddrs}`;
+}
+
+// Többpontos navigáció Waze-hez nem támogatott, csak egy pont
+// Csak az első pontra mutatunk
+
+document.getElementById("go").addEventListener("click", async () => {
+  const statusEl = document.getElementById("status");
+  const resultsEl = document.getElementById("results");
+  resultsEl.innerHTML = "";
+  statusEl.textContent = "";
+
+  const raw = document.getElementById("addresses").value.trim();
+  if(!raw) {
+    statusEl.textContent = "Adj meg legalább egy címet!";
+    return;
+  }
+
+  const addresses = raw.split("\n").map(s => s.trim()).filter(s => s.length > 0);
+  if(addresses.length < 1) {
+    statusEl.textContent = "Adj meg legalább egy címet!";
+    return;
+  }
+
+  statusEl.textContent = "Engedélyezd a helymeghatározást, kérlek...";
+  let startCoords;
+  try {
+    startCoords = await new Promise((res, rej) => {
+      navigator.geolocation.getCurrentPosition(pos => {
+        res({lat: pos.coords.latitude, lon: pos.coords.longitude});
+      }, err => {
+        rej(err);
+      }, {timeout:10000});
+    });
+  } catch(e) {
+    statusEl.textContent = "Nem sikerült a helyzet lekérése: " + e.message;
+    return;
+  }
+
+  statusEl.textContent = "Helyzet lekérve, geokódolás indul...";
+
+  const points = await geocode(addresses, statusEl);
+  if(!points) return;
+
+  statusEl.textContent = "Permutációk számolása és útvonal optimalizálás...";
+  await sleep(100);
+
+  const perms = permute(points);
+  let minDist = Infinity;
+  let bestRoute = null;
+
+  for (const p of perms){
+    const dist = totalDistance(startCoords, p);
+    if(dist < minDist){
+      minDist = dist;
+      bestRoute = p;
+    }
+  }
+
+  statusEl.textContent = `Legjobb útvonal megtalálva (${(minDist/1000).toFixed(2)} km)`;
+
+  const app = document.getElementById("app").value;
+
+  // Útvonal megjelenítése
+  // Címek listája: csak egyszerű cím (első rész)
+  resultsEl.innerHTML = "";
+
+  bestRoute.forEach((pt, i) => {
+    const shortName = shortDisplayName(pt.display);
+    const navUrl = makeNavUrl(pt, app);
+    const a = document.createElement("a");
+    a.href = navUrl;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.className = "nav-btn";
+    a.textContent = "Navigálás ide";
+    // Mobilalkalmazás megnyitásához iOS/Android URI séma
+    // Google Maps: comgooglemaps://
+    // Apple Maps: maps://
+    // Waze: waze://
+
+    const card = document.createElement("div");
+    card.className = "card";
+
+    const addrDiv = document.createElement("div");
+    addrDiv.className = "addr";
+    addrDiv.textContent = `${i+1}. ${shortName}`;
+
+    const rightDiv = document.createElement("div");
+    rightDiv.className = "right";
+    rightDiv.appendChild(a);
+
+    card.appendChild(addrDiv);
+    card.appendChild(rightDiv);
+
+    resultsEl.appendChild(card);
+  });
+
+  // Teljes útvonal navigáció gomb
+  const navAllBtn = document.createElement("a");
+  navAllBtn.className = "btn";
+  navAllBtn.target = "_blank";
+  navAllBtn.rel = "noopener noreferrer";
+
+  if(app === "google"){
+    navAllBtn.href = makeMultiNavUrlGoogle(startCoords, bestRoute);
+    navAllBtn.textContent = "Navigálás az egész útvonalra (Google Maps)";
+  } else if(app === "apple"){
+    navAllBtn.href = makeMultiNavUrlApple([startCoords, ...bestRoute]);
+    navAllBtn.textContent = "Navigálás az egész útvonalra (Apple Maps)";
+  } else if(app === "waze"){
+    // Waze nem támogatja a többutvonalas navigációt, csak az első címre mutat
+    navAllBtn.href = makeNavUrl(bestRoute[0], app);
+    navAllBtn.textContent = "Navigálás az első címre (Waze nem támogatja a több pontot)";
+  } else {
+    navAllBtn.href = "#";
+    navAllBtn.textContent = "Nem támogatott navigációs app";
+    navAllBtn.style.pointerEvents = "none";
+    navAllBtn.style.opacity = "0.5";
+  }
+
+  const navAllDiv = document.createElement("div");
+  navAllDiv.style.marginTop = "24px";
+  navAllDiv.appendChild(navAllBtn);
+  resultsEl.appendChild(navAllDiv);
+});
+</script>
+</body>
+</html>
